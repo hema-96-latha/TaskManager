@@ -38,6 +38,12 @@ export interface Project {
   description: string | null
   createdBy: number
   createdAt: string
+  deleted?: boolean
+  deletedAt?: string | null
+}
+
+export interface ProjectWithTasks extends Project {
+  tasks: Task[]
 }
 
 export interface TaskStatus {
@@ -77,9 +83,40 @@ export interface PaginatedResponse<T> {
 
 // --- API Client ---
 
+let isRefreshing = false
+let refreshPromise: Promise<boolean> | null = null
+
+async function tryRefreshToken(): Promise<boolean> {
+  const refreshToken = localStorage.getItem('refreshToken')
+  if (!refreshToken) return false
+
+  try {
+    const response = await fetch(`${BASE_URL}/api/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+    })
+
+    if (!response.ok) return false
+
+    const res = await response.json()
+    if (res?.data?.tokens?.accessToken) {
+      localStorage.setItem('accessToken', res.data.tokens.accessToken)
+      if (res.data.tokens.refreshToken) {
+        localStorage.setItem('refreshToken', res.data.tokens.refreshToken)
+      }
+      return true
+    }
+  } catch {
+    // refresh failed
+  }
+  return false
+}
+
 async function request<T>(
   endpoint: string,
   options: RequestInit = {},
+  _isRetry = false,
 ): Promise<T> {
   const token = localStorage.getItem('accessToken')
 
@@ -102,6 +139,33 @@ async function request<T>(
   } else {
     const text = await response.text()
     data = { message: text || 'Non-JSON response received' }
+  }
+
+  // Handle 401: try refreshing the token once
+  if (response.status === 401 && !_isRetry) {
+    // Avoid multiple concurrent refresh calls
+    if (!isRefreshing) {
+      isRefreshing = true
+      refreshPromise = tryRefreshToken().finally(() => {
+        isRefreshing = false
+        refreshPromise = null
+      })
+    }
+
+    const refreshed = await (refreshPromise ?? tryRefreshToken())
+
+    if (refreshed) {
+      // Retry the original request with the new token
+      return request<T>(endpoint, options, true)
+    } else {
+      // Refresh failed — clear auth and redirect to login
+      localStorage.removeItem('user')
+      localStorage.removeItem('accessToken')
+      localStorage.removeItem('refreshToken')
+      localStorage.removeItem('tm_auth')
+      window.location.href = '/login'
+      throw new Error('Session expired. Please log in again.')
+    }
   }
 
   if (!response.ok) {
@@ -208,7 +272,7 @@ export const api = {
         body: JSON.stringify(data),
       }),
 
-    get: (id: number): Promise<{ success: boolean; data: Project }> =>
+    get: (id: number): Promise<{ success: boolean; data: ProjectWithTasks }> =>
       request(`/api/projects/${id}`),
 
     update: (id: number, data: { name?: string; description?: string }): Promise<any> =>
@@ -298,7 +362,7 @@ export const api = {
       request(`/api/tasks/${taskId}`, { method: 'DELETE' }),
   },
 
-  // Developer Specific
+  // Internal helpers
   developer: {
     assignedTasks: (
       options: { page?: number; limit?: number; assignedTo?: number } = {},
@@ -307,5 +371,44 @@ export const api = {
       const query = buildQuery({ page, limit, assignedTo })
       return request(`/api/tasks${query}`)
     },
+    getWorkableTasks: async (userId: number, email?: string): Promise<Task[]> => {
+      const myId = Number(userId)
+      const myEmail = email?.toLowerCase?.() ?? ''
+
+      const isMine = (t: Task) => {
+        const assignedToMatch = Number(t.assignedTo ?? -2) === myId
+        const arrayMatch =
+          Array.isArray(t.assignedUserIds) &&
+          t.assignedUserIds.some((id: any) => Number(id) === myId)
+        const assigneeObjMatch =
+          Array.isArray((t as any).assignees) &&
+          (t as any).assignees.some(
+            (u: any) =>
+              Number(u?.id ?? -2) === myId ||
+              u?.email?.toLowerCase?.() === myEmail,
+          )
+        return assignedToMatch || arrayMatch || assigneeObjMatch
+      }
+
+      try {
+        const projectsRes = await api.projects.list(1, 100)
+        if (projectsRes.data.projects?.length > 0) {
+          const projectDetails = await Promise.all(
+            projectsRes.data.projects.map((p: Project) => api.projects.get(p.id))
+          )
+          const allTasks = projectDetails.flatMap(res => res.data.tasks || [])
+          return allTasks.filter(isMine)
+        }
+      } catch (e) {
+        // Fallback if projects list is restricted
+      }
+
+      try {
+        const broad = await api.tasks.list({ page: 1, limit: 200 })
+        return (broad.data.tasks || []).filter(isMine)
+      } catch (e) {
+        return []
+      }
+    }
   },
 }

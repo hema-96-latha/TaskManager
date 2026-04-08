@@ -1,9 +1,10 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, useNavigate, Link } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
-import type { Task, Project, PaginatedResponse } from '../lib/api'
+import type { Task, Project, ProjectWithTasks, User } from '../lib/api'
 import { useAuth } from '../hooks/useAuth'
 import { Button, Input } from '../components/ui'
+import { ProjectDetailsModal } from '../components/ProjectDetailsModal'
 
 export const Route = createFileRoute('/developer')({
   component: DeveloperDashboard,
@@ -19,8 +20,6 @@ function DeveloperDashboard() {
   const [updatingTaskId, setUpdatingTaskId] = useState<number | null>(null)
   const [taskPage, setTaskPage] = useState(1)
   const [taskLimit] = useState(8)
-  const [taskPagination, setTaskPagination] =
-    useState<PaginatedResponse<Task>['data']['pagination'] | null>(null)
   const [filterStatus, setFilterStatus] = useState<string>('')
   const [filterSearch, setFilterSearch] = useState('')
   const [filterDate, setFilterDate] = useState('')
@@ -37,6 +36,12 @@ function DeveloperDashboard() {
     projectId: '',
   })
 
+  // Modal State
+  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null)
+  const [projectDetail, setProjectDetail] = useState<ProjectWithTasks | null>(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [users, setUsers] = useState<User[]>([])
+
   useEffect(() => {
     if (
       !authLoading &&
@@ -49,49 +54,15 @@ function DeveloperDashboard() {
   const fetchData = async () => {
     try {
       setLoading(true)
-      const myId = Number(currentUser?.id ?? -1)
-      const myEmail = currentUser?.email?.toLowerCase?.() ?? ''
-      const isMine = (t: Task) => {
-        const assignedToMatch =
-          Number(t.assignedTo ?? -2) === myId ||
-          String(t.assignedTo ?? '') === String(myId)
-        const arrayMatch =
-          Array.isArray(t.assignedUserIds) &&
-          t.assignedUserIds.some(
-            (id: any) => Number(id ?? -2) === myId || String(id ?? '') === String(myId),
-          )
-        const assigneeObjMatch =
-          Array.isArray((t as any).assignees) &&
-          (t as any).assignees.some(
-            (u: any) =>
-              Number(u?.id ?? -2) === myId ||
-              String(u?.id ?? '') === String(myId) ||
-              u?.email?.toLowerCase?.() === myEmail,
-          )
-        return assignedToMatch || arrayMatch || assigneeObjMatch
-      }
 
-      // 1) Server-filtered try
-      const serverFiltered = await api.tasks.list({
-        page: taskPage,
-        limit: taskLimit,
-        assignedTo: currentUser?.id,
-        status: filterStatus || undefined,
-      })
-      let assignedTasks = (serverFiltered.data.tasks || []).filter(isMine)
-      let pagination = serverFiltered.data.pagination
+      const usersRes = await api.users.list(1, 100)
+      setUsers(usersRes.data.users || [])
 
-      // 2) Fallback: broad fetch then filter client-side if nothing returned
-      if (!assignedTasks.length) {
-        const broad = await api.tasks.list({
-          page: taskPage,
-          limit: 200,
-        })
-        assignedTasks = (broad.data.tasks || []).filter(isMine)
-        pagination = broad.data.pagination
-      }
+      const assignedTasks = await api.developer.getWorkableTasks(
+        currentUser!.id,
+        currentUser!.email
+      )
 
-      // client-side search and date filters
       const matchesSearch = (t: Task) =>
         filterSearch.trim() === '' ||
         t.title.toLowerCase().includes(filterSearch.toLowerCase()) ||
@@ -109,9 +80,7 @@ function DeveloperDashboard() {
       )
 
       setTasks(filtered)
-      setTaskPagination(pagination)
 
-      // Build project list from assigned tasks; fetch details by id.
       const projectIds = Array.from(
         new Set(assignedTasks.map((t) => t.projectId)),
       )
@@ -126,7 +95,7 @@ function DeveloperDashboard() {
             }
           }),
         )
-        setProjects(projectDetails.filter((p): p is Project => p !== null))
+        setProjects(projectDetails.filter((p): p is ProjectWithTasks => p !== null))
       } else {
         setProjects([])
       }
@@ -137,13 +106,25 @@ function DeveloperDashboard() {
     }
   }
 
+  const handleOpenDetail = async (id: number) => {
+    setSelectedProjectId(id)
+    setDetailLoading(true)
+    try {
+      const res = await api.projects.get(id)
+      setProjectDetail(res.data)
+    } catch (e: any) {
+      setError('Failed to load details: ' + e.message)
+    } finally {
+      setDetailLoading(false)
+    }
+  }
+
   useEffect(() => {
     if (isAuthenticated && currentUser?.role === 'DEVELOPER') {
       fetchData()
     }
   }, [isAuthenticated, currentUser, taskPage, taskLimit, filterStatus, filterSearch, filterDate])
 
-  // fetch status totals across all pages
   useEffect(() => {
     const loadTotals = async () => {
       try {
@@ -250,7 +231,6 @@ function DeveloperDashboard() {
       </header>
 
       <section className="grid gap-12 lg:grid-cols-3">
-        {/* Assigned Tasks */}
         <div className="lg:col-span-2">
           <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
             <div>
@@ -260,46 +240,6 @@ function DeveloperDashboard() {
               <p className="text-xs text-[var(--ink-soft)]">
                 Showing {tasks.length} of {statusTotals.total}
               </p>
-            </div>
-            <div className="flex gap-2">
-              <div className="filter-field">
-                <span>Status</span>
-                <select
-                  value={filterStatus}
-                  onChange={(e) => {
-                    setTaskPage(1)
-                    setFilterStatus(e.target.value)
-                  }}
-                >
-                  <option value="">All</option>
-                  <option value="PENDING">Pending</option>
-                  <option value="IN_PROGRESS">In Progress</option>
-                  <option value="COMPLETED">Completed</option>
-                </select>
-              </div>
-              <div className="filter-field">
-                <span>Search</span>
-                <input
-                  type="search"
-                  placeholder="Search tasks..."
-                  value={filterSearch}
-                  onChange={(e) => {
-                    setTaskPage(1)
-                    setFilterSearch(e.target.value)
-                  }}
-                />
-              </div>
-              <div className="filter-field">
-                <span>Date</span>
-                <input
-                  type="date"
-                  value={filterDate}
-                  onChange={(e) => {
-                    setTaskPage(1)
-                    setFilterDate(e.target.value)
-                  }}
-                />
-              </div>
             </div>
           </div>
 
@@ -337,7 +277,10 @@ function DeveloperDashboard() {
                       <span className="text-[9px] font-black uppercase island-kicker text-[var(--ink-soft)]">
                         TASK #{task.id}
                       </span>
-                      <span className="text-[10px] text-[var(--ink-soft)] font-semibold">
+                      <span
+                        className="text-[10px] text-[var(--ink-soft)] font-semibold cursor-pointer hover:text-[var(--aqua)] transition-colors"
+                        onClick={() => handleOpenDetail(task.projectId)}
+                      >
                         • Project:{' '}
                         {projects.find((p) => p.id === task.projectId)?.name ||
                           `Project #${task.projectId}`}
@@ -357,13 +300,12 @@ function DeveloperDashboard() {
                         Status
                       </p>
                       <span
-                        className={`text-[10px] font-black px-2 py-0.5 rounded-md ${
-                          task.status === 'COMPLETED'
-                            ? 'bg-green-500/10 text-green-600'
-                            : task.status === 'IN_PROGRESS'
-                              ? 'bg-blue-500/10 text-blue-600'
-                              : 'bg-orange-500/10 text-orange-600'
-                        }`}
+                        className={`text-[10px] font-black px-2 py-0.5 rounded-md ${task.status === 'COMPLETED'
+                          ? 'bg-green-500/10 text-green-600'
+                          : task.status === 'IN_PROGRESS'
+                            ? 'bg-blue-500/10 text-blue-600'
+                            : 'bg-orange-500/10 text-orange-600'
+                          }`}
                       >
                         {task.status.replace('_', ' ')}
                       </span>
@@ -383,9 +325,7 @@ function DeveloperDashboard() {
           )}
         </div>
 
-        {/* Sidebar */}
         <aside className="lg:col-span-1 space-y-8">
-          {/* Quick Assign Form */}
           <div className="island-shell p-8 rounded-[2.5rem]">
             <h2 className="text-lg font-black text-[var(--ink)] mb-4 flex items-center gap-2">
               <span className="h-2 w-2 rounded-full bg-[var(--mint)]" />
@@ -432,7 +372,6 @@ function DeveloperDashboard() {
             </form>
           </div>
 
-          {/* Project Context */}
           <div className="island-shell p-8 rounded-[2.5rem] sticky top-24">
             <h2 className="text-lg font-bold text-[var(--ink)] mb-6">
               Active Projects
@@ -446,7 +385,8 @@ function DeveloperDashboard() {
                 {projects.map((project) => (
                   <li
                     key={project.id}
-                    className="flex items-center gap-3 group"
+                    className="flex items-center gap-3 group cursor-pointer"
+                    onClick={() => handleOpenDetail(project.id)}
                   >
                     <div className="h-2 w-2 rounded-full bg-[var(--aqua)] group-hover:scale-125 transition-transform" />
                     <div>
@@ -484,17 +424,18 @@ function DeveloperDashboard() {
             {projects.map((project) => (
               <article
                 key={project.id}
-                className="p-4 rounded-2xl border border-[var(--line)] bg-white shadow-sm"
+                onClick={() => handleOpenDetail(project.id)}
+                className="p-4 rounded-2xl border border-[var(--line)] bg-white shadow-sm hover:border-[var(--aqua)] transition-all group cursor-pointer"
               >
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-xs font-semibold text-[var(--ink-soft)]">
+                  <span className="text-xs font-semibold text-[var(--ink-soft)] uppercase tracking-wider">
                     Project
                   </span>
                   <span className="badge info">
                     <span className="badge-dot" /> #{project.id}
                   </span>
                 </div>
-                <h3 className="text-lg font-bold text-[var(--ink)] m-0">
+                <h3 className="text-lg font-bold text-[var(--ink)] m-0 group-hover:text-[var(--aqua)] transition-colors">
                   {project.name}
                 </h3>
                 <p className="text-sm text-[var(--ink-soft)] mt-1 line-clamp-2">
@@ -505,6 +446,14 @@ function DeveloperDashboard() {
           </div>
         )}
       </section>
+
+      <ProjectDetailsModal
+        isOpen={!!selectedProjectId}
+        onClose={() => setSelectedProjectId(null)}
+        loading={detailLoading}
+        projectDetail={projectDetail}
+        users={users}
+      />
     </main>
   )
 }

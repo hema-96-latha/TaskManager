@@ -17,10 +17,17 @@ function UsersPage() {
   const [updatingId, setUpdatingId] = useState<number | null>(null)
   const [deletingId, setDeletingId] = useState<number | null>(null)
 
+  const [page, setPage] = useState(1)
+  const [limit] = useState(10)
+  const [pagination, setPagination] = useState<any>(null)
+  const [search, setSearch] = useState('')
+
   const fetchUsers = async () => {
     try {
-      const response = await api.users.list()
+      setLoading(true)
+      const response = await api.users.list(page, limit)
       setUsers(response.data.users)
+      setPagination(response.data.pagination)
     } catch (err: any) {
       setError(err.message || 'Failed to fetch users')
     } finally {
@@ -32,7 +39,12 @@ function UsersPage() {
     if (isAuthenticated && currentUser?.role === 'ADMIN') {
       fetchUsers()
     }
-  }, [isAuthenticated, currentUser])
+  }, [isAuthenticated, currentUser, page])
+
+  const filteredUsers = users.filter(u =>
+    u.name.toLowerCase().includes(search.toLowerCase()) ||
+    u.email.toLowerCase().includes(search.toLowerCase())
+  )
 
   const handleToggleStatus = async (id: number, isActive: boolean | undefined) => {
     setUpdatingId(id)
@@ -95,9 +107,43 @@ function UsersPage() {
       </header>
 
       <div className="island-shell p-4 md:p-6 rounded-[18px] mb-6">
-        <div className="filter-bar">
-          <div style={{ marginLeft: 'auto' }}>
-            <Button size="sm" variant="secondary">
+        <div className="filter-bar flex items-center gap-4">
+          <div className="relative flex-1 max-w-sm">
+            <input
+              type="text"
+              placeholder="Search users..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full rounded-2xl border border-[var(--line)] bg-[var(--surface)] px-10 py-2.5 text-sm text-[var(--ink)] focus:outline-none focus:ring-2 focus:ring-[var(--aqua)] transition-all"
+            />
+            <svg
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[var(--ink-soft)]"
+              xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2"
+            >
+              <path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+            </svg>
+          </div>
+          <div className="flex items-center gap-2 ml-auto">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={page === 1 || loading}
+              onClick={() => setPage(p => p - 1)}
+            >
+              Prev
+            </Button>
+            <span className="text-xs font-bold text-[var(--ink-soft)] px-2">
+              Page {page} {pagination?.totalPages ? `of ${pagination.totalPages}` : ''}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={pagination ? !pagination.hasNextPage : true || loading}
+              onClick={() => setPage(p => p + 1)}
+            >
+              Next
+            </Button>
+            <Button size="sm" variant="secondary" className="ml-4">
               + Add User
             </Button>
           </div>
@@ -126,7 +172,7 @@ function UsersPage() {
               </tr>
             </thead>
             <tbody>
-              {users.map((user, index) => (
+              {filteredUsers.map((user, index) => (
                 <tr key={user.id}>
                   <td>{String(index + 1).padStart(2, '0')}</td>
                   <td>{user.name}</td>
@@ -138,9 +184,8 @@ function UsersPage() {
                   <td>{user.email}</td>
                   <td>
                     <span
-                      className={`badge ${
-                        user.isActive === false ? 'danger' : 'success'
-                      }`}
+                      className={`badge ${user.isActive === false ? 'danger' : 'success'
+                        }`}
                     >
                       <span className="badge-dot" />
                       {user.isActive === false ? 'Inactive' : 'Active'}

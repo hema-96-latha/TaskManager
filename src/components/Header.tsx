@@ -67,8 +67,9 @@ export default function Header() {
             <div className="text-[11px] uppercase tracking-wide text-[var(--kicker)]">
               Signed in
             </div>
-            <div className="text-[var(--ink)]">{user?.name}</div>
-            <div className="text-[12px] text-[var(--ink-soft)]">{user?.role}</div>
+            <div className="text-[var(--ink)] truncate max-w-[140px]">{user?.name}</div>
+            <div className="text-[10px] text-[var(--ink-soft)] truncate max-w-[140px]">{user?.email}</div>
+            <div className="text-[11px] text-[var(--brand)] font-black mt-0.5">{user?.role}</div>
           </div>
         )}
         {isAuthenticated ? (
